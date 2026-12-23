@@ -1,32 +1,30 @@
-# Root File Manager
+# Root File Manager for Android
 
-Файловый менеджер для Android. Работает и без root — с доступом к обычному хранилищу. С root можно лазить по системным разделам, менять права, ставить APK тихо, перезагружать в recovery и т.д.
+**Root File Manager** is an Android file manager with optional root access, built in Kotlin and Jetpack Compose. Browse files, edit text, manage APKs and archives, and use advanced device tools when root is available.
 
-Стек: Kotlin, Jetpack Compose, Material 3.
+[Download APK 2.1](https://github.com/plusminusios/Root-file-manager-/releases/download/2.1/root-file-manager-2.1.apk) · [All releases](https://github.com/plusminusios/Root-file-manager-/releases) · [Русская версия](#root-file-manager-менеджер-файлов-для-android)
 
-## Что умеет
+> The release APK is signed with a local test key. Android will not accept it as an update to an installation signed with another key.
 
-**Файлы** — просмотр, поиск, создание папок/файлов, переименование, удаление. Быстрые переходы в хранилище, «Загрузки» и корень `/`. Долгий тап по элементу — контекстное меню.
+## Features
 
-**Редактор** — открывает текстовые файлы прямо в приложении. Подсветка комментариев, настраиваемый размер шрифта.
+- Browse, search, create, rename and delete files and folders.
+- Use ordinary shared storage without root; grant Android's **All files access** permission for broader storage access.
+- Use optional root access for protected locations, permission changes, APK installation and reboot tools.
+- Edit text files with comment highlighting and adjustable text size.
+- Create ZIP archives and extract ZIP, TAR, TAR.GZ, TGZ and GZIP files. Extraction checks paths, rejects symbolic links and limits archive size and entry count.
+- Inspect installed applications and use Gemini for log analysis and chat after configuring Google Sign-In and a Gemini API key.
+- Customize theme, accent color, sorting, hidden files and the starting folder.
 
-**Архивы** — создание ZIP и распаковка ZIP, TAR, TAR.GZ/TGZ и GZIP. Распаковка ограничивает размеры и число записей, проверяет пути и отклоняет символические ссылки. ZIP64 и расширенные PAX/GNU-записи TAR не поддерживаются.
+Archive support currently excludes ZIP64 and extended PAX/GNU TAR entries. Root-only features require a rooted device and a root manager that grants access.
 
-**Приложения** — список установленных пакетов, информация, удаление (где доступно).
+## Download and install
 
-**ИИ** — анализ logcat/dmesg и простой чат через Gemini API. Вход через Google аккаунт; ключ API вводится вручную и хранится только на устройстве.
+Download the APK from [GitHub Releases](https://github.com/plusminusios/Root-file-manager-/releases). The release is intended for testing because it uses a local test signing key. To publish an update for an existing installation, build and sign the APK with the same private key used for that installation.
 
-**Настройки** — тема, цвет акцента, сортировка, скрытые файлы, стартовая папка. Для Pixel есть блокировка/разблокировка OTA (нужен root). Там же reboot, recovery, soft reboot.
+## Build from source
 
-Root не обязателен. Без него приложение работает как обычный проводник по `/storage/emulated/0`, но для полного доступа к файлам на Android 11+ нужно выдать разрешение «Доступ ко всем файлам».
-
-## Требования
-
-- Android 8.0+ (API 26)
-- Android Studio Hedgehog или новее для сборки
-- JDK 17
-
-## Сборка
+Requirements: JDK 17 and Android SDK platform 35. Android Studio Hedgehog or later is recommended.
 
 ```bash
 git clone https://github.com/plusminusios/Root-file-manager-.git
@@ -34,53 +32,58 @@ cd Root-file-manager-
 ./gradlew assembleDebug
 ```
 
-Открыть проект в Android Studio → **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
-Debug APK:
+## Configure Google Sign-In and Gemini
 
+The AI tab requires your own Google OAuth configuration and Gemini API key:
+
+1. Create an Android OAuth client for package `com.example` and the SHA-1 fingerprint of your signing key.
+2. Create a Web OAuth client and put its client ID in `app/src/main/res/values/strings.xml` as `default_web_client_id`.
+3. Get a Gemini API key from [Google AI Studio](https://aistudio.google.com/) and enter it in the app.
+
+Do not commit API keys, OAuth secrets or service account files.
+
+## Русская версия: Root File Manager — менеджер файлов для Android
+
+**Root File Manager** — файловый менеджер Android с необязательным root-доступом. Проект написан на Kotlin и Jetpack Compose. Без root доступны обычные файлы пользователя; на рутированном устройстве можно использовать дополнительные системные операции.
+
+[Скачать APK 2.1](https://github.com/plusminusios/Root-file-manager-/releases/download/2.1/root-file-manager-2.1.apk) · [Все релизы](https://github.com/plusminusios/Root-file-manager-/releases)
+
+- Просмотр, поиск, создание, переименование и удаление файлов и папок.
+- Доступ к общему хранилищу Android; для широкого доступа выдайте приложению разрешение «Доступ ко всем файлам».
+- Дополнительные root-функции: системные файлы, изменение разрешений, установка APK и перезагрузка устройства.
+- Текстовый редактор с подсветкой комментариев и настройкой размера текста.
+- Создание ZIP и распаковка ZIP, TAR, TAR.GZ, TGZ и GZIP с проверкой путей, запретом символических ссылок и ограничениями размера.
+- Список установленных приложений, анализ логов и чат с Gemini после настройки собственных OAuth-данных и API-ключа.
+- Настройка темы, цвета, сортировки, скрытых файлов и стартовой папки.
+
+ZIP64 и расширенные PAX/GNU-записи TAR пока не поддерживаются. Root-функции требуют рутированного устройства и подтверждения доступа в root-менеджере.
+
+### Установка APK
+
+APK из релиза подписан локальным тестовым ключом. Он предназначен для тестирования; для обновления приложения с другой подписью используйте тот же ключ, которым подписана установленная версия.
+
+### Сборка
+
+Нужны JDK 17 и Android SDK Platform 35:
+
+```bash
+git clone https://github.com/plusminusios/Root-file-manager-.git
+cd Root-file-manager-
+./gradlew assembleDebug
 ```
-app/build/outputs/apk/debug/app-debug.apk
-```
 
-Для release-варианта настройте собственную конфигурацию подписи перед публикацией. Release APK, собранный без неё, остаётся неподписанным. APK версии 2.1 в GitHub Releases подписан локальным тестовым ключом: он подходит для тестовой установки, но не для обновления приложения, установленного с другой подписью. Тестовый ключ в репозиторий не включён.
+Debug APK появится в `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Первый запуск
+### Настройка Google Sign-In и Gemini
 
-1. Открой вкладку **Файлы**.
-2. Нажми **Разрешить** и выдай доступ к хранилищу (на Android 11+ — «Разрешить доступ ко всем файлам»).
-3. По умолчанию открывается внутреннее хранилище, не корень системы.
+Для вкладки ИИ укажите OAuth-клиент Android для пакета `com.example`, Web client ID в `app/src/main/res/values/strings.xml` и собственный Gemini API key из [Google AI Studio](https://aistudio.google.com/). Не добавляйте ключи и OAuth-секреты в Git.
 
-## Google Sign-In и Gemini
+## Contributing
 
-Для вкладки **ИИ** нужно:
+Bug reports, focused pull requests and documentation improvements are welcome. Please include Android version, device model and clear reproduction steps for bug reports. Never include private keys or API credentials.
 
-1. Создать проект в [Google Cloud Console](https://console.cloud.google.com/).
-2. Добавить OAuth client (Android): package `com.example` + SHA-1 от keystore.
-3. Создать Web client и прописать его ID в `app/src/main/res/values/strings.xml`:
+## License
 
-```xml
-<string name="default_web_client_id">XXXX.apps.googleusercontent.com</string>
-```
-
-4. Ключ Gemini взять на [aistudio.google.com](https://aistudio.google.com) и ввести в приложении после входа через Google.
-
-`firebase-applet-config.json` в git не коммитим — там ключи.
-
-## Структура
-
-```
-app/src/main/java/com/example/
-  MainActivity.kt      — UI, проводник, редактор, настройки
-  AITab.kt             — Google Sign-In, Gemini
-  GeminiApi.kt         — запросы к API
-  AppPreferences.kt    — настройки пользователя
-  StorageHelper.kt     — разрешения и пути
-```
-
-## Контакты
-
-Telegram: [@tetchtoker](https://t.me/tetchtoker)
-
-## Лицензия
-
-Без лицензии — бери и делай что хочешь, но сам отвечаешь за последствия.
+No license file is provided. Contact the repository owner before redistributing or using this project in a way that requires a license grant.

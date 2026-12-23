@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://plusminusios.github.io/Root-file-manager-/sitemap.xml
