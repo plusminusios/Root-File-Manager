@@ -18,6 +18,7 @@ out/
 release/
 app/release/
 app/debug/
+app/build/
 *.keystore
 !debug.keystore
 google-services.json

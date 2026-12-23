@@ -14,8 +14,8 @@ android {
         applicationId = "com.example"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -66,4 +66,5 @@ dependencies {
     implementation(libs.coil.compose)
     // NEW: Real Google Sign-In
     implementation(libs.play.services.auth)
+    testImplementation(libs.junit)
 }

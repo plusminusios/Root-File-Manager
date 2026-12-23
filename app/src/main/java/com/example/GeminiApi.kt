@@ -1,18 +1,31 @@
 package com.example
 
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import retrofit2.HttpException
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.POST
 import retrofit2.http.Query
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import retrofit2.http.Url
 
-// ── Data models ──────────────────────────────────────────────
+private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/"
+private const val GEMINI_MODEL = "gemini-3.5-flash-lite"
+private const val GEMINI_FALLBACK_MODEL = "gemini-3-flash-preview"
+private const val MAX_INPUT_CHARS = 120_000
+private const val MAX_CHAT_CHARS = 20_000
+private const val MAX_ATTEMPTS = 3
 
 @Serializable
 data class GenerateContentRequest(
@@ -45,131 +58,234 @@ data class GeminiError(
 
 @Serializable
 data class Candidate(
-    val content: Content? = null
+    val content: Content? = null,
+    val finishReason: String? = null
 )
 
-// ── Retrofit service ─────────────────────────────────────────
-// FIX: was "gemini-3.1-pro-preview" — that model does not exist.
-// Using gemini-1.5-flash: fast, free tier, widely available.
+@Serializable
+private data class GeminiErrorEnvelope(val error: GeminiError? = null)
 
 interface GeminiApiService {
-    @POST("v1beta/models/gemini-1.5-flash:generateContent")
+    /** The URL is supplied per request so model and API-version fallbacks stay explicit. */
+    @POST
     suspend fun generateContent(
+        @Url endpoint: String,
         @Query("key") apiKey: String,
         @Body request: GenerateContentRequest
     ): GenerateContentResponse
 }
 
 object RetrofitClient {
-    private const val BASE_URL = "https://generativelanguage.googleapis.com/"
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
 
     private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-        .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
         .build()
 
     val service: GeminiApiService by lazy {
-        val json = Json { ignoreUnknownKeys = true }
         Retrofit.Builder()
-            .baseUrl(BASE_URL)
+            .baseUrl(GEMINI_BASE_URL)
             .client(okHttpClient)
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
             .create(GeminiApiService::class.java)
     }
-}
 
-// ── Shared error handler ─────────────────────────────────────
-
-private fun handleApiError(e: Exception): String {
-    return when (e) {
-        is retrofit2.HttpException -> when (e.code()) {
-            400 -> "Ошибка 400: Неверный запрос. Проверьте формат данных."
-            401 -> "Ошибка 401: Неверный API ключ. Обновите ключ в разделе ИИ."
-            403 -> "Ошибка 403: Доступ запрещён. Проверьте API ключ и квоты."
-            429 -> "Ошибка 429: Превышен лимит запросов. Подождите немного и попробуйте снова."
-            500, 503 -> "Ошибка сервера Gemini (${e.code()}). Попробуйте позже."
-            else -> "HTTP ошибка ${e.code()}: ${e.message()}"
-        }
-        is java.net.UnknownHostException -> "Нет подключения к интернету."
-        is java.net.SocketTimeoutException -> "Превышено время ожидания. Проверьте соединение."
-        else -> "Ошибка: ${e.localizedMessage ?: e.message}"
+    internal fun decodeError(body: String?): GeminiError? {
+        if (body.isNullOrBlank()) return null
+        return runCatching { json.decodeFromString<GeminiErrorEnvelope>(body).error }.getOrNull()
     }
 }
 
-// ── Log analyzer ─────────────────────────────────────────────
-// FIX: previously computed finalKey but passed apiKey to the API call — bug.
+private class ModelUnavailableException(message: String) : Exception(message)
+private class EmptyGeminiResponseException(message: String) : Exception(message)
+private class GeminiRequestException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+private val modelCandidates = listOf(GEMINI_MODEL, GEMINI_FALLBACK_MODEL)
+private val apiVersions = listOf("v1beta", "v1")
+
+private fun endpoint(version: String, model: String): String =
+    "${GEMINI_BASE_URL}$version/models/$model:generateContent"
+
+private fun isTransient(code: Int): Boolean = code == 408 || code == 429 || code in 500..599
+
+private fun httpErrorMessage(e: HttpException): String {
+    val parsed = RetrofitClient.decodeError(e.response()?.errorBody()?.string())
+    return parsed?.message?.takeIf { it.isNotBlank() }
+        ?: e.message().takeIf { it.isNotBlank() }
+        ?: "HTTP ${e.code()}"
+}
+
+private fun isModelUnavailable(e: HttpException, message: String): Boolean {
+    if (e.code() == 404) return true
+    if (e.code() != 400) return false
+    val lower = message.lowercase()
+    return "model" in lower &&
+        ("not found" in lower || "not supported" in lower || "does not exist" in lower)
+}
+
+private suspend fun requestWithRetries(
+    endpoint: String,
+    apiKey: String,
+    request: GenerateContentRequest
+): GenerateContentResponse {
+    var backoffMs = 600L
+    var last: Exception? = null
+
+    repeat(MAX_ATTEMPTS) { attempt ->
+        try {
+            return RetrofitClient.service.generateContent(endpoint, apiKey, request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            if (!isTransient(e.code())) throw e
+            last = e
+            if (attempt + 1 < MAX_ATTEMPTS) {
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(4_000L)
+            }
+        } catch (e: IOException) {
+            last = e
+            if (attempt + 1 < MAX_ATTEMPTS) {
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(4_000L)
+            }
+        }
+    }
+
+    throw last ?: GeminiRequestException("Сетевой запрос не выполнен")
+}
+
+private fun safetyMessage(reason: String): String = when (reason) {
+    "RECITATION" -> "Ответ не выдан из-за ограничения на цитирование. Сформулируйте запрос иначе."
+    else -> "Ответ заблокирован фильтром безопасности Gemini. Переформулируйте запрос или сократите текст."
+}
+
+/** Converts all valid text parts and gives useful messages for blocked/empty responses. */
+private fun processGeminiResponse(response: GenerateContentResponse, model: String): String {
+    response.error?.message?.let { throw GeminiRequestException(it) }
+
+    var finishReason: String? = null
+    for (candidate in response.candidates.orEmpty()) {
+        val text = candidate.content?.parts.orEmpty()
+            .mapNotNull { it.text }
+            .joinToString("\n")
+            .trim()
+        if (text.isNotBlank()) return text
+        finishReason = candidate.finishReason?.uppercase()
+        if (finishReason == "SAFETY" || finishReason == "BLOCKED" ||
+            finishReason == "PROHIBITED_CONTENT") {
+            return safetyMessage(finishReason)
+        }
+    }
+
+    when (finishReason) {
+        "MAX_TOKENS" -> return "Ответ обрезан: модель достигла лимита. Сократите запрос и попробуйте снова."
+        "RECITATION" -> return safetyMessage("RECITATION")
+    }
+    throw EmptyGeminiResponseException("Пустой ответ от модели $model")
+}
+
+private suspend fun generateWithFallback(
+    request: GenerateContentRequest,
+    apiKey: String
+): String {
+    var lastModelError: Exception? = null
+
+    for (model in modelCandidates) {
+        for (version in apiVersions) {
+            try {
+                val response = requestWithRetries(endpoint(version, model), apiKey, request)
+                return processGeminiResponse(response, model)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                val message = httpErrorMessage(e)
+                if (isModelUnavailable(e, message)) {
+                    lastModelError = ModelUnavailableException(message)
+                    continue
+                }
+                throw GeminiRequestException(message, e)
+            } catch (e: EmptyGeminiResponseException) {
+                lastModelError = e
+                continue
+            } catch (e: IOException) {
+                throw GeminiRequestException("Сетевой сбой: ${e.message ?: "соединение прервано"}", e)
+            } catch (e: GeminiRequestException) {
+                throw e
+            }
+        }
+    }
+
+    throw lastModelError ?: EmptyGeminiResponseException("Gemini не вернул содержательный ответ")
+}
+
+private fun handleApiError(e: Exception): String = when (e) {
+    is ModelUnavailableException ->
+        "❌ Доступная модель Gemini не найдена для этого API-ключа. Проверьте доступ к Generative Language API."
+    is EmptyGeminiResponseException ->
+        "⚠️ Gemini вернул пустой ответ. Попробуйте сократить запрос или повторить его."
+    is GeminiRequestException -> "❌ ${e.message ?: "Ошибка Gemini API"}"
+    is HttpException -> when (e.code()) {
+        400 -> "❌ Ошибка 400: ${httpErrorMessage(e)}"
+        401 -> "❌ Ошибка 401: неверный API-ключ Gemini."
+        403 -> "❌ Ошибка 403: доступ запрещён или исчерпана квота Gemini."
+        429 -> "❌ Ошибка 429: превышен лимит запросов. Попробуйте позже."
+        in 500..599 -> "❌ Сервер Gemini временно недоступен (${e.code()}). Попробуйте позже."
+        else -> "❌ HTTP ошибка ${e.code()}: ${httpErrorMessage(e)}"
+    }
+    is UnknownHostException -> "❌ Нет подключения к интернету."
+    is SocketTimeoutException -> "❌ Превышено время ожидания. Проверьте соединение."
+    is IOException -> "❌ Сетевая ошибка. Проверьте соединение и повторите попытку."
+    else -> "❌ Ошибка: ${e.localizedMessage ?: e.message ?: "неизвестная ошибка"}"
+}
+
+private suspend fun runGemini(request: GenerateContentRequest, apiKey: String): String {
+    val key = apiKey.trim()
+    if (key.isBlank()) return "⚠️ Пожалуйста, введите API-ключ Gemini в разделе ИИ."
+    return try {
+        generateWithFallback(request, key)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleApiError(e)
+    }
+}
 
 suspend fun analyzeErrorLog(logText: String, apiKey: String): String = withContext(Dispatchers.IO) {
-    if (apiKey.isBlank()) {
-        return@withContext "⚠️ Пожалуйста, введите API ключ Gemini в разделе ИИ."
-    }
-
-    val request = GenerateContentRequest(
-        contents = listOf(
-            Content(
-                parts = listOf(
-                    Part(
-                        text = "Проанализируй следующий лог ошибок. " +
-                               "Объясни причину и предложи конкретные шаги по исправлению:\n\n$logText"
-                    )
-                )
-            )
+    val log = logText.takeLast(MAX_INPUT_CHARS)
+    runGemini(
+        request = GenerateContentRequest(
+            contents = listOf(Content(parts = listOf(Part(
+                text = "Проанализируй следующий лог ошибок. Объясни причину и предложи конкретные шаги по исправлению:\n\n$log"
+            )))),
+            systemInstruction = Content(parts = listOf(Part(
+                text = "Ты эксперт по Android и Linux системам. Анализируй логи, чётко указывай причину " +
+                    "ошибки и давай пошаговые инструкции по исправлению. Отвечай на русском языке."
+            )))
         ),
-        systemInstruction = Content(
-            parts = listOf(
-                Part(
-                    text = "Ты эксперт по Android и Linux системам. Анализируй логи, " +
-                           "чётко указывай причину ошибки и давай пошаговые инструкции по исправлению. " +
-                           "Отвечай на русском языке. Используй эмодзи для структуры."
-                )
-            )
-        )
+        apiKey = apiKey
     )
-
-    try {
-        // FIX: was passing `apiKey` here even after computing `finalKey` — now uses the passed key directly
-        val response = RetrofitClient.service.generateContent(apiKey, request)
-        response.error?.message?.let { return@withContext "❌ Ошибка API: $it" }
-        response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
-            ?: "Не удалось получить ответ. Попробуйте ещё раз."
-    } catch (e: Exception) {
-        handleApiError(e)
-    }
 }
 
-// ── Free chat with AI ─────────────────────────────────────────
-// NEW: general-purpose Gemini chat for Android/Linux questions
-
 suspend fun chatWithGemini(message: String, apiKey: String): String = withContext(Dispatchers.IO) {
-    if (apiKey.isBlank()) {
-        return@withContext "⚠️ Пожалуйста, введите API ключ Gemini в разделе ИИ."
-    }
-
-    val request = GenerateContentRequest(
-        contents = listOf(
-            Content(parts = listOf(Part(text = message)))
+    val prompt = message.trim().take(MAX_CHAT_CHARS)
+    if (prompt.isBlank()) return@withContext "⚠️ Введите вопрос для Gemini."
+    runGemini(
+        request = GenerateContentRequest(
+            contents = listOf(Content(parts = listOf(Part(text = prompt)))),
+            systemInstruction = Content(parts = listOf(Part(
+                text = "Ты ассистент-эксперт по Android, Linux и root-системам. Помогай разбираться " +
+                    "в командах терминала, системных настройках и устранении неполадок. Отвечай кратко, " +
+                    "ясно и по делу на русском языке."
+            )))
         ),
-        systemInstruction = Content(
-            parts = listOf(
-                Part(
-                    text = "Ты ассистент-эксперт по Android, Linux и root-системам. " +
-                           "Помогаешь пользователям разбираться в командах терминала, " +
-                           "системных настройках и устранении неполадок. " +
-                           "Отвечай кратко, ясно и по делу на русском языке. " +
-                           "Используй эмодзи для структурирования ответа."
-                )
-            )
-        )
+        apiKey = apiKey
     )
-
-    try {
-        val response = RetrofitClient.service.generateContent(apiKey, request)
-        response.error?.message?.let { return@withContext "❌ Ошибка API: $it" }
-        response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
-            ?: "Не удалось получить ответ. Попробуйте ещё раз."
-    } catch (e: Exception) {
-        handleApiError(e)
-    }
 }

@@ -9,10 +9,12 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -48,9 +50,21 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.UUID
 import kotlinx.coroutines.*
 
 // Data model for File representation
@@ -60,7 +74,8 @@ data class FileItem(
     val isDirectory: Boolean,
     val size: Long,
     val lastModified: Long,
-    val extension: String
+    val extension: String,
+    val isSymbolicLink: Boolean = false
 )
 
 // Clean Minimalism Visual Theme
@@ -100,6 +115,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun RootManagerApp() {
     val context = LocalContext.current
+    val uiScope = rememberCoroutineScope()
     
     // Root status
     var isRootAvailable by remember { mutableStateOf<Boolean?>(null) }
@@ -295,15 +311,22 @@ fun RootManagerApp() {
                                 onRefresh = { refreshTrigger++ },
                                 compactList = AppPreferences.isCompactList(context),
                                 onFileClick = { item ->
-                                    if (item.isDirectory) {
+                                    if (item.isSymbolicLink) {
+                                        Toast.makeText(context, "Символические ссылки открывать нельзя", Toast.LENGTH_SHORT).show()
+                                    } else if (item.isDirectory) {
                                         currentPath = item.path
                                     } else {
                                         val ext = item.extension.lowercase()
                                         if (ext == "sh") {
                                             selectedFileForAction = item
                                             showShExecuteDialog = true
-                                        } else if (ext in listOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "ico", "svg", "pdf", "mp4", "mp3")) {
+                                        } else if (ext in listOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "ico", "svg")) {
                                             fileViewerItem = item
+                                        } else if (ArchiveManager.isArchive(item.path)) {
+                                            selectedFileForAction = item
+                                        } else if (ext in listOf("apk", "pdf", "mp4", "mp3", "wav", "mkv", "doc", "docx", "xls", "xlsx", "ppt", "pptx")) {
+                                            openFileExternally(item, context)
+                                            // Open installable and document formats with an Android handler.
                                         } else {
                                             // Open file in Editor
                                             activeFilePath = item.path
@@ -427,6 +450,54 @@ fun RootManagerApp() {
                         Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = CleanMinimalismTheme.TextPrimary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Копировать путь", color = CleanMinimalismTheme.TextPrimary)
+                    }
+
+                    if (ArchiveManager.isArchive(fileItem.path)) {
+                        Button(
+                            onClick = {
+                                selectedFileForAction = null
+                                uiScope.launch {
+                                    val destination = defaultArchiveDestination(fileItem.path)
+                                    val result = withContext(Dispatchers.IO) {
+                                        ArchiveManager.extractArchive(fileItem.path, destination)
+                                    }
+                                    Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                                    if (result.success) refreshTrigger++
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CleanMinimalismTheme.SurfaceDark),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.Unarchive, contentDescription = null, tint = CleanMinimalismTheme.TextPrimary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Распаковать рядом", color = CleanMinimalismTheme.TextPrimary)
+                        }
+                    }
+
+                    if (!fileItem.isSymbolicLink) {
+                        Button(
+                            onClick = {
+                                selectedFileForAction = null
+                                uiScope.launch {
+                                    val destination = defaultZipDestination(fileItem.path)
+                                    val result = withContext(Dispatchers.IO) {
+                                        ArchiveManager.createZip(listOf(fileItem.path), destination)
+                                    }
+                                    Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                                    if (result.success) refreshTrigger++
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CleanMinimalismTheme.SurfaceDark),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.FolderZip, contentDescription = null, tint = CleanMinimalismTheme.TextPrimary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Создать ZIP рядом", color = CleanMinimalismTheme.TextPrimary)
+                        }
                     }
 
                     Row(
@@ -676,7 +747,12 @@ fun RootManagerApp() {
                 Button(
                     onClick = {
                         val path = selectedFileForAction?.path ?: currentPath
-                        val success = RootUtils.execute("chmod $chmodString \"$path\"")
+                        val success = if (isValidChmod(chmodString) && !isProtectedPath(path) &&
+                            !isUnsafePath(File(path))) {
+                            RootUtils.execute("chmod $chmodString ${shellQuote(path)}")
+                        } else {
+                            false
+                        }
                         if (success) {
                             Toast.makeText(context, "Права изменены на $chmodString", Toast.LENGTH_SHORT).show()
                                     refreshTrigger++
@@ -732,7 +808,8 @@ fun RootManagerApp() {
                     onClick = {
                         Toast.makeText(context, "Начинается установка $apkFileName...", Toast.LENGTH_SHORT).show()
                         CoroutineScope(Dispatchers.IO).launch {
-                            val success = RootUtils.execute("pm install -r \"$apkFileName\"")
+                            val success = rootRegularFileCommand(apkFileName, "pm install -r")
+                                ?.let(RootUtils::execute) ?: false
                             withContext(Dispatchers.Main) {
                                 if (success) {
                                     Toast.makeText(context, "Успешно установлено", Toast.LENGTH_LONG).show()
@@ -814,8 +891,8 @@ fun RootManagerApp() {
                             Toast.makeText(context, "Исполнение ${fileItem.name}...", Toast.LENGTH_SHORT).show()
                             CoroutineScope(Dispatchers.IO).launch {
                                 // First add execution rights just in case
-                                RootUtils.execute("chmod +x \"${fileItem.path}\"")
-                                val output = RootUtils.executeWithOutput("sh \"${fileItem.path}\"")
+                                RootUtils.execute("chmod +x ${shellQuote(fileItem.path)}")
+                                val output = RootUtils.executeWithOutput("sh ${shellQuote(fileItem.path)}")
                                 withContext(Dispatchers.Main) {
                                     Toast.makeText(context, "Исполнено. Вывод:\n${output.take(100)}${if (output.length > 100) "..." else ""}", Toast.LENGTH_LONG).show()
                                 }
@@ -849,8 +926,8 @@ fun RootManagerApp() {
             } else {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val tempFile = java.io.File(context.cacheDir, "temp_view_${item.name}")
-                    RootUtils.execute("cp \"${item.path}\" \"${tempFile.absolutePath}\"")
-                    RootUtils.execute("chmod 644 \"${tempFile.absolutePath}\"")
+                    RootUtils.execute("cp ${shellQuote(item.path)} ${shellQuote(tempFile.absolutePath)}")
+                    RootUtils.execute("chmod 644 ${shellQuote(tempFile.absolutePath)}")
                     safeImagePath = tempFile.absolutePath
                 }
             }
@@ -1824,7 +1901,7 @@ fun AppItemCard(app: AppEntry, context: Context) {
                     }
                     AppActionButton(Icons.Default.Block, "Стоп") {
                         CoroutineScope(Dispatchers.IO).launch {
-                            val success = RootUtils.execute("pm disable ${app.packageName}")
+                            val success = RootUtils.execute("pm disable ${shellQuote(app.packageName)}")
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(context, if (success) "Приложение отключено" else "Ошибка (нужен Root)", Toast.LENGTH_SHORT).show()
                             }
@@ -2130,7 +2207,7 @@ fun SettingsTab(
                                         "pm disable com.google.android.gms/com.google.android.gms.update.SystemUpdateService\$Receiver",
                                         "pm disable com.google.android.gms/com.google.android.gms.update.SystemUpdateService\$SecretCodeReceiver",
                                         "pm disable com.android.dynsystem",
-                                        "rm -rf /data/ota_package/*"
+                                        "if [ -d /data/ota_package ] && [ ! -L /data/ota_package ]; then rm -rf -- /data/ota_package/*; else exit 1; fi"
                                     )
                                     var successCount = 0
                                     for (cmd in commands) {
@@ -2209,7 +2286,7 @@ fun SettingsTab(
                 DeviceInfoRow("Заряд батареи", "$batteryLevel%")
                 DeviceInfoRow("Свободно ОЗУ", "${availableMegs} MB / ${totalMegs} MB")
                 DeviceInfoRow("Android SDK", android.os.Build.VERSION.SDK_INT.toString())
-                DeviceInfoRow("Версия ПО", "2.0")
+                DeviceInfoRow("Версия ПО", BuildConfig.VERSION_NAME)
             }
         }
         
@@ -2463,46 +2540,59 @@ fun StorageSpaceCard() {
 // -------------------------------------------------------------
 
 object RootUtils {
+    private const val ROOT_TIMEOUT_SECONDS = 30L
+    private const val ROOT_CHECK_TIMEOUT_SECONDS = 5L
+    private const val MAX_OUTPUT_CHARS = 256 * 1024
+
     fun isRootAvailable(): Boolean {
-        var process: java.lang.Process? = null
-        return try {
-            process = Runtime.getRuntime().exec(arrayOf("su", "-c", "echo root_test"))
-            val reader = java.io.BufferedReader(java.io.InputStreamReader(process.inputStream))
-            val output = reader.readLine()
-            process.waitFor()
-            output == "root_test"
-        } catch (e: Exception) {
-            false
-        } finally {
-            process?.destroy()
-        }
+        val (success, output) = run("echo root_test", ROOT_CHECK_TIMEOUT_SECONDS)
+        return success && output.lineSequence().firstOrNull()?.trim() == "root_test"
     }
 
     fun executeWithOutput(command: String): String {
-        var process: java.lang.Process? = null
-        return try {
-            process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
-            val reader = java.io.BufferedReader(java.io.InputStreamReader(process.inputStream))
-            val output = reader.readText()
-            process.waitFor()
-            output
-        } catch (e: Exception) {
-            e.printStackTrace()
-            ""
-        } finally {
-            process?.destroy()
-        }
+        return run(command, ROOT_TIMEOUT_SECONDS).second
     }
 
     fun execute(command: String): Boolean {
-        var process: java.lang.Process? = null
+        return run(command, ROOT_TIMEOUT_SECONDS).first
+    }
+
+    private fun run(command: String, timeoutSeconds: Long): Pair<Boolean, String> {
+        if (command.indexOf('\u0000') >= 0) return false to ""
+        var process: Process? = null
+        var output = ""
         return try {
-            process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
-            process.waitFor()
-            process.exitValue() == 0
-        } catch (e: Exception) {
-            e.printStackTrace()
-            false
+            val started = ProcessBuilder(listOf("su", "-c", command))
+                .redirectErrorStream(true)
+                .start()
+            process = started
+            val readerThread = Thread {
+                output = runCatching {
+                    started.inputStream.bufferedReader().use { reader ->
+                        val builder = StringBuilder()
+                        val buffer = CharArray(4096)
+                        var total = 0
+                        while (true) {
+                            val count = reader.read(buffer)
+                            if (count < 0) break
+                            if (total < MAX_OUTPUT_CHARS) {
+                                val accepted = count.coerceAtMost(MAX_OUTPUT_CHARS - total)
+                                builder.append(buffer, 0, accepted)
+                                total += accepted
+                            }
+                        }
+                        builder.toString()
+                    }
+                }.getOrDefault("")
+            }
+            readerThread.start()
+            val completed = started.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            if (!completed) started.destroyForcibly()
+            readerThread.join(1_000L)
+            if (readerThread.isAlive) readerThread.interrupt()
+            (completed && started.exitValue() == 0) to output
+        } catch (_: Exception) {
+            false to output
         } finally {
             process?.destroy()
         }
@@ -2523,15 +2613,17 @@ fun getFilesForPath(
         val normalizedPath = path.trimEnd('/').ifEmpty { "/" }
         val dir = File(normalizedPath)
 
-        if (!dir.exists()) {
+        if (!Files.exists(dir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+            !(useRoot && RootUtils.isRootAvailable())) {
             return FileListResult(emptyList(), "Папка не существует: $normalizedPath")
         }
 
-        if (!dir.isDirectory) {
+        if (!Files.isDirectory(dir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+            !(useRoot && RootUtils.isRootAvailable())) {
             return FileListResult(emptyList(), "Это не папка: $normalizedPath")
         }
 
-        val canReadDirect = dir.canRead()
+        val canReadDirect = dir.canRead() && !Files.isSymbolicLink(dir.toPath())
         var files = if (canReadDirect) dir.listFiles() else null
 
         // FIX: listFiles() returns null when permission denied — fall back to root ls
@@ -2554,10 +2646,11 @@ fun getFilesForPath(
                     FileItem(
                         name = file.name,
                         path = file.absolutePath,
-                        isDirectory = file.isDirectory,
-                        size = if (file.isFile) file.length() else 0L,
+                        isDirectory = !Files.isSymbolicLink(file.toPath()) && file.isDirectory,
+                        size = if (!Files.isSymbolicLink(file.toPath()) && file.isFile) file.length() else 0L,
                         lastModified = file.lastModified(),
-                        extension = file.extension
+                        extension = file.extension,
+                        isSymbolicLink = Files.isSymbolicLink(file.toPath())
                     )
                 )
             }
@@ -2577,7 +2670,7 @@ data class FileListResult(val files: List<FileItem>, val errorMessage: String?)
 
 private fun listFilesViaRoot(path: String, showHidden: Boolean): List<FileItem> {
     val hiddenFlag = if (showHidden) "-A" else ""
-    val output = RootUtils.executeWithOutput("ls -la $hiddenFlag \"$path\"")
+    val output = RootUtils.executeWithOutput("ls -la $hiddenFlag -- ${shellQuote(path)}")
     if (output.isBlank()) return emptyList()
 
     val parent = File(path)
@@ -2592,9 +2685,10 @@ private fun listFilesViaRoot(path: String, showHidden: Boolean): List<FileItem> 
         val parts = trimmed.split(Regex("\\s+"))
         if (parts.size < 2) continue
 
-        var name = parts.last()
-        if (isSymlink && name.contains(" -> ")) {
-            name = name.substringBefore(" -> ")
+        var name = if (isSymlink && trimmed.contains(" -> ")) {
+            trimmed.substringBefore(" -> ").substringAfterLast(' ')
+        } else {
+            parts.last()
         }
         if (name == "." || name == "..") continue
         if (!showHidden && name.startsWith(".")) continue
@@ -2611,10 +2705,11 @@ private fun listFilesViaRoot(path: String, showHidden: Boolean): List<FileItem> 
             FileItem(
                 name = name,
                 path = File(parent, name).absolutePath,
-                isDirectory = isDir || isSymlink,
+                isDirectory = isDir && !isSymlink,
                 size = size,
                 lastModified = 0L,
-                extension = ext
+                extension = ext,
+                isSymbolicLink = isSymlink
             )
         )
     }
@@ -2643,72 +2738,284 @@ fun getBatteryLevel(context: Context): Int {
 fun readFileContent(path: String, context: Context): String {
     return try {
         val file = File(path)
-        if (file.canRead()) {
-            file.readText()
+        if (isUnsafePath(file)) {
+            "Недоступно: символическая ссылка в пути"
+        } else if (file.canRead() && Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            file.inputStream().bufferedReader().use { reader ->
+                val buffer = CharArray(MAX_EDITOR_CHARS)
+                var count = 0
+                while (count < buffer.size) {
+                    val read = reader.read(buffer, count, buffer.size - count)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    count += read
+                }
+                if (count == 0) "" else String(buffer, 0, count)
+            }
         } else {
-            // Need root
-            RootUtils.executeWithOutput("cat \"$path\"")
+            RootUtils.executeWithOutput("cat ${shellQuote(path)}").take(MAX_EDITOR_CHARS)
         }
     } catch (e: Exception) {
-        RootUtils.executeWithOutput("cat \"$path\"")
+        if (isUnsafePath(File(path))) "Недоступно: символическая ссылка в пути"
+        else RootUtils.executeWithOutput("cat ${shellQuote(path)}").take(MAX_EDITOR_CHARS)
     }
 }
 
 fun saveFileContent(path: String, content: String, context: Context): Boolean {
+    if (content.length > MAX_EDITOR_CHARS) return false
     return try {
         val file = File(path)
-        if (file.canWrite()) {
-            file.writeText(content)
-            true
-        } else {
-            // Need root
-            val tempFile = File(context.cacheDir, "root_mgr_temp")
-            tempFile.writeText(content)
-            val success = RootUtils.execute("cp \"${tempFile.absolutePath}\" \"$path\"")
+        if (isUnsafePath(file) || Files.isDirectory(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
+        if (file.canWrite() && (file.exists() || file.parentFile?.let { isSafeDirectory(it) } == true)) {
+            return atomicWrite(file, content)
+        }
+        val parent = file.parentFile ?: return false
+        if (!isSafeDirectory(parent)) return false
+        val tempFile = File.createTempFile("root_mgr_", ".tmp", context.cacheDir)
+        val rootTemp = File(parent, ".${file.name}.rootmgr-${UUID.randomUUID()}.tmp")
+        try {
+            writeAndSync(tempFile, content)
+            val destination = shellQuote(file.absolutePath)
+            val rootTemporary = shellQuote(rootTemp.absolutePath)
+            val stagedWrite = if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                "[ ! -L $destination ] && cp -p -- $destination $rootTemporary && " +
+                    "cat -- ${shellQuote(tempFile.absolutePath)} > $rootTemporary"
+            } else {
+                "cp -- ${shellQuote(tempFile.absolutePath)} $rootTemporary"
+            }
+            val copySucceeded = RootUtils.execute(
+                "if [ -L $destination ]; then exit 1; fi; $stagedWrite && " +
+                    "mv -f -- $rootTemporary $destination"
+            )
+            copySucceeded
+        } finally {
             tempFile.delete()
-            success
+            if (rootTemp.exists()) RootUtils.execute("rm -f -- ${shellQuote(rootTemp.absolutePath)}")
         }
     } catch (e: Exception) {
-        e.printStackTrace()
-        val tempFile = File(context.cacheDir, "root_mgr_temp")
-        tempFile.writeText(content)
-        val success = RootUtils.execute("cp \"${tempFile.absolutePath}\" \"$path\"")
-        tempFile.delete()
-        success
+        false
     }
 }
 
 fun createFolder(currentPath: String, name: String, context: Context): Boolean {
-    val dir = File(currentPath, name)
+    if (!isValidFileName(name)) return false
+    val dir = resolveSafeChild(currentPath, name) ?: return false
+    if (Files.exists(dir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false
     if (dir.mkdirs()) return true
-    return RootUtils.execute("mkdir -p \"${dir.absolutePath}\"")
+    return RootUtils.execute("mkdir -- ${shellQuote(dir.absolutePath)}")
 }
 
 fun createFile(currentPath: String, name: String, context: Context): Boolean {
-    val file = File(currentPath, name)
+    if (!isValidFileName(name)) return false
+    val file = resolveSafeChild(currentPath, name) ?: return false
+    if (Files.exists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false
     return try {
-        if (file.createNewFile()) true else RootUtils.execute("touch \"${file.absolutePath}\"")
+        if (file.createNewFile()) true else RootUtils.execute("touch -- ${shellQuote(file.absolutePath)}")
     } catch (e: Exception) {
-         RootUtils.execute("touch \"${file.absolutePath}\"")
+        RootUtils.execute("touch -- ${shellQuote(file.absolutePath)}")
     }
 }
 
 fun renameFile(path: String, newName: String, context: Context): Boolean {
+    if (!isValidFileName(newName) || isProtectedPath(path)) return false
     val file = File(path)
-    val parent = file.parent ?: "/"
-    val destination = File(parent, newName)
+    if (!Files.exists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false
+    val parent = file.parentFile ?: return false
+    val destination = resolveSafeChild(parent.absolutePath, newName) ?: return false
+    if (Files.exists(destination.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false
     if (file.renameTo(destination)) return true
-    return RootUtils.execute("mv \"$path\" \"${destination.absolutePath}\"")
+    return RootUtils.execute("mv ${shellQuote(path)} ${shellQuote(destination.absolutePath)}")
 }
 
 fun deleteFileOrDir(path: String, context: Context): Boolean {
     val file = File(path)
-    if (file.isDirectory) {
-        if (file.deleteRecursively()) return true
-    } else {
-        if (file.delete()) return true
+    if (isProtectedPath(path) || path.isBlank() || path == "/") return false
+    if (hasSymbolicLinkInPath(file.toPath().parent ?: file.toPath())) return false
+    if (!Files.exists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false
+    try {
+        deleteNoFollow(file.toPath())
+        return true
+    } catch (_: Exception) {
+        if (Files.isSymbolicLink(file.toPath())) return false
     }
-    return RootUtils.execute("rm -rf \"$path\"")
+    return RootUtils.execute("rm -rf -- ${shellQuote(path)}")
+}
+
+private const val MAX_EDITOR_CHARS = 2 * 1024 * 1024
+
+fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
+
+private fun rootRegularFileCommand(path: String, command: String): String? {
+    if (!path.startsWith('/') || !path.endsWith(".apk", ignoreCase = true) || path.indexOf('\u0000') >= 0) {
+        return null
+    }
+    val normalized = runCatching { File(path).toPath().normalize().toString() }.getOrNull() ?: return null
+    if (normalized != path) return null
+
+    // Inspect every component as root as well, since an otherwise valid file
+    // can live below a directory the app process cannot stat.
+    return "p=${shellQuote(path)}; rest=\${p#/}; cur=''; " +
+        "while [ -n \"\$rest\" ]; do " +
+        "case \"\$rest\" in */*) part=\${rest%%/*}; rest=\${rest#*/} ;; *) part=\$rest; rest='' ;; esac; " +
+        "[ -n \"\$part\" ] || continue; cur=\"\$cur/\$part\"; [ ! -L \"\$cur\" ] || exit 1; " +
+        "done; [ -f \"\$p\" ] && $command \"\$p\""
+}
+
+fun isValidFileName(name: String): Boolean {
+    return name.isNotBlank() && name != "." && name != ".." && name.length <= 255 &&
+        name.none { it == '/' || it == '\\' || it == '\u0000' || it.isISOControl() }
+}
+
+fun isValidChmod(mode: String): Boolean = mode.matches(Regex("[0-7]{3,4}"))
+
+private fun resolveSafeChild(parentPath: String, name: String): File? {
+    if (!isValidFileName(name)) return null
+    val parent = File(parentPath)
+    if (!isSafeDirectory(parent)) return null
+    val child = File(parent, name)
+    return if (child.parentFile?.canonicalFile == parent.canonicalFile) child else null
+}
+
+private fun isUnsafePath(file: File): Boolean =
+    hasSymbolicLinkInPath(file.toPath()) || Files.isSymbolicLink(file.toPath())
+
+private fun isSafeDirectory(directory: File): Boolean =
+    !isUnsafePath(directory) && Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+private fun hasSymbolicLinkInPath(path: Path): Boolean {
+    var current: Path? = path.toAbsolutePath().normalize()
+    while (current != null) {
+        if (Files.isSymbolicLink(current)) return true
+        current = current.parent
+    }
+    return false
+}
+
+private fun atomicWrite(file: File, content: String): Boolean {
+    val parent = file.parentFile ?: return false
+    if (!isSafeDirectory(parent)) return false
+    val temporary = File.createTempFile(".${file.name}.rootmgr-", ".tmp", parent)
+    try {
+        writeAndSync(temporary, content)
+        // Keep the ordinary access bits when replacing an existing file. The
+        // fallback values are harmless on filesystems without POSIX metadata.
+        if (file.exists()) {
+            temporary.setReadable(file.canRead(), false)
+            temporary.setWritable(file.canWrite(), false)
+            temporary.setExecutable(file.canExecute(), false)
+        }
+        replaceAtomically(temporary.toPath(), file.toPath())
+        return true
+    } catch (_: Exception) {
+        return false
+    } finally {
+        temporary.delete()
+    }
+}
+
+private fun writeAndSync(file: File, content: String) {
+    FileOutputStream(file).use { output ->
+        output.write(content.toByteArray(Charsets.UTF_8))
+        output.fd.sync()
+    }
+}
+
+private fun replaceAtomically(from: Path, to: Path) {
+    try {
+        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    } catch (_: AtomicMoveNotSupportedException) {
+        Files.move(from, to, StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+private fun isProtectedPath(path: String): Boolean {
+    val canonical = runCatching { File(path).canonicalPath }.getOrNull() ?: return true
+    val protectedRoots = listOf("/", "/system", "/data", "/proc", "/sys", "/dev", "/vendor", "/product")
+    return protectedRoots.any { root -> canonical == root || (root != "/" && canonical.startsWith("$root/")) }
+}
+
+private fun deleteNoFollow(path: Path) {
+    if (Files.isSymbolicLink(path) || !Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        Files.deleteIfExists(path)
+        return
+    }
+    Files.walkFileTree(
+        path,
+        java.util.Collections.emptySet(),
+        Int.MAX_VALUE,
+        object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                Files.deleteIfExists(file)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                if (exc != null) throw exc
+                Files.deleteIfExists(dir)
+                return FileVisitResult.CONTINUE
+            }
+        }
+    )
+}
+
+private fun openFileExternally(item: FileItem, context: Context): Boolean {
+    if (item.isDirectory || item.isSymbolicLink) return false
+    val file = File(item.path)
+    if (isUnsafePath(file) || !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
+    return try {
+        context.cacheDir.listFiles()
+            ?.filter { it.name.startsWith("open_") && System.currentTimeMillis() - it.lastModified() > 10 * 60 * 1000L }
+            ?.forEach { it.delete() }
+        // FileProvider is intentionally scoped to app cache. This also makes files
+        // from /data or a raw external-storage path usable by document viewers.
+        val cached = File.createTempFile("open_", ".${item.extension.ifBlank { "bin" }}", context.cacheDir)
+        if (file.canRead()) {
+            file.inputStream().use { input -> cached.outputStream().use { output -> input.copyTo(output) } }
+        } else {
+            if (!RootUtils.execute("cp ${shellQuote(file.absolutePath)} ${shellQuote(cached.absolutePath)}")) {
+                cached.delete()
+                return false
+            }
+        }
+        val shareFile = cached
+        val extension = shareFile.extension.lowercase(Locale.ROOT)
+        val mime = if (extension == "apk") {
+            "application/vnd.android.package-archive"
+        } else {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shareFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private fun defaultArchiveDestination(path: String): String {
+    val file = File(path)
+    val name = file.name
+        .replace(Regex("(?i)\\.(tar\\.gz|tgz|zip|tar|gz|rar|7z|bz2|xz)$"), "")
+        .ifBlank { "extracted" }
+    return File(file.parentFile ?: File("/"), "$name-extracted").absolutePath
+}
+
+private fun defaultZipDestination(path: String): String {
+    val file = File(path)
+    val parent = file.parentFile ?: File("/")
+    val first = File(parent, "${file.name}.zip")
+    if (!first.exists()) return first.absolutePath
+    var index = 2
+    while (true) {
+        val candidate = File(parent, "${file.name} ($index).zip")
+        if (!candidate.exists()) return candidate.absolutePath
+        index++
+    }
 }
 
 fun getFileIcon(item: FileItem): androidx.compose.ui.graphics.vector.ImageVector {
@@ -2719,7 +3026,7 @@ fun getFileIcon(item: FileItem): androidx.compose.ui.graphics.vector.ImageVector
             "apk" -> Icons.Filled.Android
             "txt", "properties", "conf", "prop" -> Icons.AutoMirrored.Filled.InsertDriveFile
             "kt", "kts", "java", "xml", "html", "json", "py", "js", "css", "md", "sh" -> Icons.Filled.Code
-            "zip", "rar", "tar", "gz" -> Icons.Filled.FolderZip
+            "zip", "tar", "gz", "tgz" -> Icons.Filled.FolderZip
             "png", "jpg", "jpeg", "gif", "webp" -> Icons.Filled.Image
             else -> Icons.AutoMirrored.Filled.InsertDriveFile
         }
@@ -2734,7 +3041,7 @@ fun getIconColor(item: FileItem): Color {
             "apk" -> Color(0xFF3DDC84) // Green
             "txt", "properties", "conf", "prop" -> CleanMinimalismTheme.TextSecondary
             "kt", "kts", "java", "xml", "html", "json", "py", "js" -> CleanMinimalismTheme.AccentColor
-            "zip", "rar", "tar", "gz" -> Color(0xFFFFA000) // Amber
+            "zip", "tar", "gz", "tgz" -> Color(0xFFFFA000) // Amber
             else -> CleanMinimalismTheme.TextSecondary
         }
     }
