@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://plusminusios.github.io/Root-file-manager-/sitemap.xml
+Sitemap: https://plusminusios.github.io/Root-File-Manager/sitemap.xml

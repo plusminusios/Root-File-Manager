@@ -1,8 +1,12 @@
 # Root File Manager for Android
 
+[![Android build](https://github.com/plusminusios/Root-File-Manager/actions/workflows/android.yml/badge.svg)](https://github.com/plusminusios/Root-File-Manager/actions/workflows/android.yml) [![Latest release](https://img.shields.io/github/v/release/plusminusios/Root-File-Manager?display_name=tag)](https://github.com/plusminusios/Root-File-Manager/releases) [![Downloads](https://img.shields.io/github/downloads/plusminusios/Root-File-Manager/total)](https://github.com/plusminusios/Root-File-Manager/releases)
+
 **Root File Manager** is an Android file manager with optional root access, built in Kotlin and Jetpack Compose. Browse files, edit text, manage APKs and archives, and use advanced device tools when root is available.
 
-[Download APK 2.1](https://github.com/plusminusios/Root-file-manager-/releases/download/2.1/root-file-manager-2.1.apk) · [All releases](https://github.com/plusminusios/Root-file-manager-/releases) · [Русская версия](#root-file-manager-менеджер-файлов-для-android)
+[Download APK 2.1](https://github.com/plusminusios/Root-File-Manager/releases/download/2.1/root-file-manager-2.1.apk) · [All releases](https://github.com/plusminusios/Root-File-Manager/releases) · [Русская версия](#root-file-manager-менеджер-файлов-для-android)
+
+If this project is useful, a ⭐ on GitHub helps other Android and root users discover it. Bug reports, feature ideas and focused pull requests are welcome.
 
 > The release APK is signed with a local test key. Android will not accept it as an update to an installation signed with another key.
 
@@ -20,15 +24,15 @@ Archive support currently excludes ZIP64 and extended PAX/GNU TAR entries. Root-
 
 ## Download and install
 
-Download the APK from [GitHub Releases](https://github.com/plusminusios/Root-file-manager-/releases). The release is intended for testing because it uses a local test signing key. To publish an update for an existing installation, build and sign the APK with the same private key used for that installation.
+Download the APK from [GitHub Releases](https://github.com/plusminusios/Root-File-Manager/releases). The release is intended for testing because it uses a local test signing key. To publish an update for an existing installation, build and sign the APK with the same private key used for that installation.
 
 ## Build from source
 
 Requirements: JDK 17 and Android SDK platform 35. Android Studio Hedgehog or later is recommended.
 
 ```bash
-git clone https://github.com/plusminusios/Root-file-manager-.git
-cd Root-file-manager-
+git clone https://github.com/plusminusios/Root-File-Manager.git
+cd Root-File-Manager
 ./gradlew assembleDebug
 ```
 
@@ -48,7 +52,7 @@ Do not commit API keys, OAuth secrets or service account files.
 
 **Root File Manager** — файловый менеджер Android с необязательным root-доступом. Проект написан на Kotlin и Jetpack Compose. Без root доступны обычные файлы пользователя; на рутированном устройстве можно использовать дополнительные системные операции.
 
-[Скачать APK 2.1](https://github.com/plusminusios/Root-file-manager-/releases/download/2.1/root-file-manager-2.1.apk) · [Все релизы](https://github.com/plusminusios/Root-file-manager-/releases)
+[Скачать APK 2.1](https://github.com/plusminusios/Root-File-Manager/releases/download/2.1/root-file-manager-2.1.apk) · [Все релизы](https://github.com/plusminusios/Root-File-Manager/releases)
 
 - Просмотр, поиск, создание, переименование и удаление файлов и папок.
 - Доступ к общему хранилищу Android; для широкого доступа выдайте приложению разрешение «Доступ ко всем файлам».
@@ -69,8 +73,8 @@ APK из релиза подписан локальным тестовым кл�
 Нужны JDK 17 и Android SDK Platform 35:
 
 ```bash
-git clone https://github.com/plusminusios/Root-file-manager-.git
-cd Root-file-manager-
+git clone https://github.com/plusminusios/Root-File-Manager.git
+cd Root-File-Manager
 ./gradlew assembleDebug
 ```
 
